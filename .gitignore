@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+*.tar.gz
+
+# 接続先・機器など、実環境の設定を管理対象に含めない。
+config.toml
+config.local.toml
+config.*.local.toml
+.env
+.env.*
+!.env.example

@@ -1,0 +1,24 @@
+# config.local.toml へコピーし、利用環境に合わせて編集する。
+# .example は説明用の予約ドメイン。実際の接続先へ変更する。
+interval = 3
+
+[server]
+# 他のプログラムが作成した仮想 USB 機器を公開する場合だけ有効にする。
+virtual_devices = false
+
+[export]
+# 公開する物理 USB の VID:PID。lsusb の出力から設定する。
+# 例: ids = ["1234:0001", "1234:0002"]
+ids = []
+
+[[source]]
+host = "usb-server.example"
+port = 3240
+# 取り込む物理 USB の VID:PID。公開側と同じ値を設定する。
+ids = []
+
+[[source]]
+host = "usb-server.example"
+port = 3242
+# 別途作成された仮想 USB 機器の VID:PID。
+ids = []
