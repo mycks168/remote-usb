@@ -312,10 +312,10 @@ def test_install_layout(tmp_path: Path, role: str) -> None:
     saved.write_text(preserved)
     install.install(role, tmp_path)
     assert saved.read_text() == preserved
-    assert sorted(p.name for p in (tmp_path / "opt/remote-usb").iterdir()) == [
-        "usbip_auto.py",
-        "usbip_state.py",
-    ]
+    expected = {"usbip_auto.py", "usbip_state.py"}
+    if role == "server":
+        expected.update({"usbip_keepalive.c", "usbip_keepalive.so"})
+    assert {p.name for p in (tmp_path / "opt/remote-usb").iterdir()} == expected
     for name in names:
         text = (tmp_path / "etc/systemd/system" / name).read_text()
         assert "Restart=always" in text
@@ -389,3 +389,20 @@ def test_optional_virtual_devices(tmp_path: Path) -> None:
     names = install.install("server", tmp_path / "target", configuration)
     assert "remote-usb-virtual.service" in names
     assert len(names) == 3
+    for name in ("remote-usb-physical.service", "remote-usb-virtual.service"):
+        text = (tmp_path / "target/etc/systemd/system" / name).read_text()
+        assert install.KEEPALIVE in text
+    assert install.KEEPALIVE not in install.units("client")["remote-usb-import.service"]
+
+
+def test_failed_keepalive_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """構築失敗で既存のライブラリとユニットを置き換えない。"""
+    destination = tmp_path / "opt/remote-usb"
+    destination.mkdir(parents=True)
+    library = destination / "usbip_keepalive.so"
+    library.write_bytes(b"previous")
+    monkeypatch.setattr(subprocess, "run", MagicMock(side_effect=subprocess.CalledProcessError(1, "cc")))
+    with pytest.raises(subprocess.CalledProcessError):
+        install.install("server", tmp_path, install.SOURCE / "config.example.toml")
+    assert library.read_bytes() == b"previous"
+    assert not (tmp_path / "etc/systemd/system").exists()

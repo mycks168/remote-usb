@@ -1,114 +1,110 @@
 # remote-usb
 
-Use USB devices from another Linux machine through standard USB/IP.
-This project manages device export, attachment, and automatic reconnection. Standard drivers and applications handle the device data.
+別の Linux マシンに接続した USB 機器を、標準 USB/IP で利用するアプリです。
+公開・接続・自動再接続を管理し、機器のデータは標準ドライバと利用アプリで扱います。
 
-- **Server:** exports the selected physical USB devices.
-- **Client:** imports devices from the configured servers.
-- **Optional virtual device server:** exports USB gadgets created by other programs through standard USB/IP.
+- サーバー：指定した物理 USB を公開します。
+- クライアント：設定した公開元から USB を接続します。
+- 任意の仮想公開：別のプログラムが生成した USB gadget を公開します。
 
-## Configuration
+## 設定
 
 ```bash
 cp config.example.toml config.local.toml
 ```
 
-Edit `config.local.toml`. Keep deployment settings out of Git and distribution archives.
+`config.local.toml` を環境に合わせて編集します。実環境の設定は Git や配布物に含めません。
 
-| Setting | Purpose |
+| 設定 | 用途 |
 |---|---|
-| `interval` | Delay in seconds after each monitoring cycle |
-| `server.virtual_devices` | Enable export of virtual USB devices created externally |
-| `export.ids` | Physical USB VID:PID values to export; obtain them with `lsusb` |
-| `source.host` | Server hostname or IP address |
-| `source.port` | Server listening port |
-| `source.ids` | USB VID:PID values to import |
+| `interval` | 監視周期の終了後に待つ秒数 |
+| `server.virtual_devices` | 外部で生成した仮想 USB の公開を有効化 |
+| `export.ids` | 公開する物理 USB の VID:PID。`lsusb` で確認 |
+| `source.host` | 公開元のホスト名または IP |
+| `source.port` | 公開元の TCP ポート |
+| `source.ids` | 接続する USB の VID:PID |
 
-`usb-server.example` is a reserved example domain. Replace it with your server address.
-Both physical and virtual device allowlists are empty by default. Add only the devices you want to share.
-If multiple devices have the same VID:PID, all of them are selected. Use the same hostname or IP spelling consistently in configuration and manual attachments.
-The program that creates a virtual device defines its input behavior, USB descriptors, and product ID. This project does not prescribe them.
+`usb-server.example` は説明用です。実際の接続先に変更してください。
+許可リストは初期状態では空です。同じ VID:PID の機器が複数ある場合はすべて対象になります。
+設定と手動接続ではホスト名・IP の表記を統一してください。
+仮想機器の入力動作・記述子・製品 ID は生成元のプログラムで定義します。
 
-## Installation
+## 導入・更新
 
-Replace `user`, `usb-server.example`, and `usb-client.example` with your account and machine addresses.
+Python 3.11 以上、uv、USB/IP カーネルモジュールが必要です。
+サーバーでは接続監視ライブラリを構築するため C コンパイラも必要です。
+配布ファイルを対象マシンの `~/remote-usb` に展開して実行します。
+
+サーバー：
 
 ```bash
-scp remote-usb.tar.gz config.local.toml user@usb-server.example:
-scp remote-usb.tar.gz config.local.toml user@usb-client.example:
+cd ~/remote-usb
+sudo apt install usbip build-essential
+uv sync
+uv run sudo .venv/bin/python install.py server --config config.local.toml
 ```
 
-Run these commands as a regular user on the server:
+クライアント：
 
 ```bash
-mkdir -p ~/remote-usb
-tar -xzf ~/remote-usb.tar.gz -C ~/remote-usb
+cd ~/remote-usb
 sudo apt install usbip
-sudo python3 ~/remote-usb/install.py server --config ~/config.local.toml
-sudo reboot
+uv sync
+uv run sudo .venv/bin/python install.py client --config config.local.toml
 ```
 
-Run these commands as a regular user on the client:
+初回導入には `--config` が必要です。更新時は既存の `/etc/remote-usb/config.toml` を保持します。
+コードは `/opt/remote-usb`、ユニットは `/etc/systemd/system` に配置します。
+初回はインストール後に再起動してください。更新後は対象サービスを再起動します。
 
 ```bash
-mkdir -p ~/remote-usb
-tar -xzf ~/remote-usb.tar.gz -C ~/remote-usb
-sudo apt install usbip
-sudo python3 ~/remote-usb/install.py client --config ~/config.local.toml
-sudo reboot
+# サーバー。仮想公開を利用する場合は remote-usb-virtual も再起動する。
+sudo systemctl restart remote-usb-physical remote-usb-export
+# クライアント。
+sudo systemctl restart remote-usb-import
 ```
 
-Python 3.11 or later and USB/IP kernel modules are required. No additional Python runtime libraries are needed.
-The installer places code in `/opt/remote-usb`, configuration in `/etc/remote-usb/config.toml`, and units in `/etc/systemd/system`.
-`--config` is required for the first installation. Reinstalling preserves the existing configuration.
-The installer enables the services for the next boot. It does not manage services belonging to other projects.
-Once the services are running, do not start competing manual attachment loops, monitors, or `usbipd` instances for the same endpoints.
-Restart the monitoring services after editing their configuration. Rerun the installer to update units when enabling or disabling virtual device export.
-Stop and disable any obsolete units yourself. When migrating from an older combined installation that also generated input devices, stop and disable its old services before rebooting.
+設定を変更したら監視サービスを再起動してください。仮想公開の有効・無効を変えたら再インストールも必要です。
+不要になった旧ユニットは利用者が停止・無効化します。同じ接続先に対して別の接続ループや `usbipd` を起動しないでください。
 
-## Services
+## サービスと自動復旧
 
-| Unit | Function |
+| サービス | 用途 |
 |---|---|
-| `remote-usb-physical` | Physical USB export server, TCP 3240 |
-| `remote-usb-export` | Detects physical USB devices by product ID and binds them |
-| `remote-usb-virtual` (optional) | General virtual USB export server, TCP 3242 |
-| `remote-usb-import` | Monitors servers and manages attachment, detachment, and reconnection |
+| `remote-usb-physical` | 物理 USB 公開、TCP 3240 |
+| `remote-usb-export` | 物理 USB の検出・公開 |
+| `remote-usb-virtual` | 任意の仮想 USB 公開、TCP 3242 |
+| `remote-usb-import` | 接続・切断・再接続の監視 |
 
-Enabling virtual export loads `usbip_vudc` to provide a virtual USB controller.
-Another program creates and configures the USB gadget. The server can wait without a gadget and make it available after it is created.
-There is no dependency on the external program's systemd unit name or startup order.
+USB 不在時は待機し、挿入後に製品 ID で再検出します。
+公開元への問い合わせが3回連続で失敗すると管理対象だけを切断し、通信回復後に再接続します。
 
-## Automatic recovery
+**クライアント再起動・突然の停止への対策はサーバー側の更新が必要です。**
+公開サーバー専用の `LD_PRELOAD` ライブラリで、受け付けた TCP 接続に生存確認を設定します。
+無通信15秒後から5秒間隔で確認し、応答しない接続には30秒のユーザータイムアウトを適用します。
+正常に応答するアイドル接続は維持します。OS 全体の TCP 設定は変更しません。
+復旧時間は最後の通信、未確認データの再送、ネットワーク、監視周期に左右されます。
+既存接続には遡及適用されないため、更新後の再接続が必要です。`usbipd` の再起動だけでは既存のカーネル接続は解放されません。
+古い接続がすでに残っている場合は、対象 USB を一度抜き差ししてください。
+接続は維持されていても機器がデータを生成しない障害は、この監視では検出できません。
+USB/IP は認証・暗号化を備えていないため、信頼する LAN または VPN 内で使用してください。
 
-If a device is absent, the monitor waits and exports or attaches it when it appears. Devices are rediscovered by product ID even if unplugging and reconnecting changes their bus ID.
-After three consecutive failures to contact a server, the client detaches only its managed devices and retries attachment when connectivity returns.
-The client also checks kernel connection state, so a device is not detached merely because an in-use device disappears from the exportable device list.
-The default delay after each monitoring cycle is three seconds, and each command has a five-second timeout. Recovery time also depends on DNS and kernel TCP state.
-The connection monitor cannot detect a device that remains attached but stops producing data. Check that each application can reopen a device after reconnection.
-USB/IP provides no authentication or encryption. Use it only on a trusted LAN and do not expose it publicly.
-
-## Verification
-
-On the client:
+## 確認
 
 ```bash
+# クライアント
 sudo usbip port
 systemctl status remote-usb-import --no-pager
 sudo journalctl -u remote-usb-import -n 40 --no-pager
-```
-
-On the server:
-
-```bash
+# サーバー
 systemctl status remote-usb-physical remote-usb-export --no-pager
 sudo journalctl -u remote-usb-export -n 40 --no-pager
 ```
 
-Also check `remote-usb-virtual` if virtual export is enabled.
-Verify attachment and actual device data after rebooting both machines, booting without a device and inserting it later, unplugging and reconnecting USB devices, and restoring network connectivity.
+再起動、USB 抜き差し、ネットワーク断と復旧に加え、利用アプリが機器を開き直せることも確認してください。
+検証方法と制限は [docs/validation.md](docs/validation.md)、設計は [docs/basic-design.md](docs/basic-design.md) を参照してください。
 
-## Development
+## 開発
 
 ```bash
 uv sync
@@ -119,5 +115,4 @@ uv run vulture *.py tests --min-confidence 60
 uv run deptry .
 ```
 
-Tests use substitutes for sysfs, kernel calls, and networking, with realistic state file formats.
-USB enumeration, reboots, and application integration require separate hardware testing.
+TCP 無応答試験は実時間で最大50秒待機します。テストには C コンパイラが必要です。

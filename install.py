@@ -11,6 +11,7 @@ from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parent
 COMMON_FILES = ("usbip_auto.py", "usbip_state.py")
+KEEPALIVE = "Environment=LD_PRELOAD=/opt/remote-usb/usbip_keepalive.so"
 
 
 def service(description: str, start: str, extra: str = "", before: str = "") -> str:
@@ -52,7 +53,7 @@ def units(role: str, virtual_devices: bool = False) -> dict[str, str]:
         "remote-usb-physical.service": service(
             "Remote USB physical device server",
             "/usr/bin/env usbipd --tcp-port=3240",
-            "ExecStartPre=/usr/sbin/modprobe usbip_host",
+            "ExecStartPre=/usr/sbin/modprobe usbip_host\n" + KEEPALIVE,
             "Conflicts=usbipd.service",
         ),
         "remote-usb-export.service": service(
@@ -66,7 +67,7 @@ def units(role: str, virtual_devices: bool = False) -> dict[str, str]:
         definitions["remote-usb-virtual.service"] = service(
             "Remote USB virtual device server",
             "/usr/bin/env usbipd --device --tcp-port=3242",
-            "ExecStartPre=/usr/sbin/modprobe usbip_vudc",
+            "ExecStartPre=/usr/sbin/modprobe usbip_vudc\n" + KEEPALIVE,
         )
     return definitions
 
@@ -78,6 +79,8 @@ def install(role: str, root: Path, configuration: Path | None = None) -> list[st
     systemd = root / "etc/systemd/system"
     if not config.exists() and configuration is None:
         raise ValueError("初回導入には --config で実環境の設定ファイルを指定してください")
+    if role == "server":
+        build_keepalive(root)
     for directory in (destination, config.parent, systemd):
         directory.mkdir(parents=True, exist_ok=True)
     for name in COMMON_FILES:
@@ -89,6 +92,21 @@ def install(role: str, root: Path, configuration: Path | None = None) -> list[st
     for name, text in definitions.items():
         (systemd / name).write_text(text)
     return list(definitions)
+
+
+def build_keepalive(root: Path) -> None:
+    """公開元の CPU 向けに接続設定ライブラリを構築し、成功後に置換する。"""
+    destination = root / "opt/remote-usb"
+    destination.mkdir(parents=True, exist_ok=True)
+    source = destination / "usbip_keepalive.c"
+    shutil.copyfile(SOURCE / source.name, source)
+    temporary = destination / "usbip_keepalive.so.tmp"
+    subprocess.run(
+        ["cc", "-shared", "-fPIC", "-O2", "-Wall", "-Wextra", "-Werror",
+         str(source), "-o", str(temporary), "-ldl"],
+        check=True,
+    )
+    temporary.replace(destination / "usbip_keepalive.so")
 
 
 def main(argv: list[str] | None = None) -> None:
