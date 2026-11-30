@@ -1,110 +1,137 @@
 # remote-usb
 
-別の Linux マシンに接続した USB 機器を、標準 USB/IP で利用するアプリです。
-公開・接続・自動再接続を管理し、機器のデータは標準ドライバと利用アプリで扱います。
+別の Linux マシンに挿した USB 機器（マイク・GPS・HID など）を、Wi-Fi 越しに手元の機械の USB 機器として使えるようにするアプリです。
+使う側の機械では標準ドライバがそのまま機器を認識するので、録音アプリや GPS アプリは直結のときと同じように使えます。
+接続が切れても自動でつなぎ直します。
 
-- サーバー：指定した物理 USB を公開します。
-- クライアント：設定した公開元から USB を接続します。
-- 任意の仮想公開：別のプログラムが生成した USB gadget を公開します。
+- 公開側（機器を挿す側）：許可した USB 機器を提供します。
+- 接続側（機器を使う側）：公開側に接続し、機器を仮想 USB ポートにつなぎます。
 
-## 設定
+## 使い方
+
+### 必要なもの
+
+- 両側：Linux、Python 3.11 以上、`usbip` パッケージ
+- 公開側：`python3-usb1`
+- 接続側：`vhci_hcd` カーネルモジュール
+
+```bash
+sudo apt install usbip            # 両側
+sudo apt install python3-usb1     # 公開側だけ
+```
+
+### 設定
 
 ```bash
 cp config.example.toml config.local.toml
 ```
 
-`config.local.toml` を環境に合わせて編集します。実環境の設定は Git や配布物に含めません。
+`config.local.toml` を編集します。実環境の設定は Git に含めません。
 
-| 設定 | 用途 |
-|---|---|
-| `interval` | 監視周期の終了後に待つ秒数 |
-| `server.virtual_devices` | 外部で生成した仮想 USB の公開を有効化 |
-| `export.ids` | 公開する物理 USB の VID:PID。`lsusb` で確認 |
-| `source.host` | 公開元のホスト名または IP |
-| `source.port` | 公開元の TCP ポート |
-| `source.ids` | 接続する USB の VID:PID |
+| 設定 | 使う側 | 用途 |
+|---|---|---|
+| `interval` | 両側 | 機器の抜き差しの確認と、再接続の間隔（秒）。既定は 3 |
+| `export.ids` | 公開側 | 提供する USB 機器の VID:PID。`lsusb` で確認する |
+| `export.port` | 公開側 | 接続を待ち受ける TCP ポート。既定は 3250 |
+| `server.virtual_devices` | 公開側 | 別のプログラムが `usbip-vudc` に作った仮想 USB 機器（例：ptt-hid）も提供するなら `true` |
+| `[[source]]` の `host` / `port` | 接続側 | 公開側のホスト名とポート。複数書くと、つながる公開側すべてに接続を試み続ける |
 
-`usb-server.example` は説明用です。実際の接続先に変更してください。
-許可リストは初期状態では空です。同じ VID:PID の機器が複数ある場合はすべて対象になります。
-設定と手動接続ではホスト名・IP の表記を統一してください。
-仮想機器の入力動作・記述子・製品 ID は生成元のプログラムで定義します。
+同じ VID:PID の機器が複数あれば、すべて提供します。
+仮想機器は `export.ids` に書かなくても、`usbip-vudc` にあるものをすべて提供します。
 
-## 導入・更新
+公開側の例：
 
-Python 3.11 以上、uv、USB/IP カーネルモジュールが必要です。
-サーバーでは接続監視ライブラリを構築するため C コンパイラも必要です。
-配布ファイルを対象マシンの `~/remote-usb` に展開して実行します。
+```toml
+interval = 3
 
-サーバー：
+[server]
+virtual_devices = true
+
+[export]
+ids = ["1546:01a7", "03f0:0fbf"]
+```
+
+接続側の例（家では usb-server-home、車では usb-server-car につながる）：
+
+```toml
+interval = 3
+
+[[source]]
+host = "usb-server-home.example"
+
+[[source]]
+host = "usb-server-car.example"
+```
+
+### インストール
+
+リポジトリを取得し、公開側では次を実行します。
+
+```bash
+git clone https://github.com/mycks168/remote-usb.git ~/remote-usb
+cd ~/remote-usb
+sudo python3 install.py server --config ./config.local.toml
+sudo reboot
+```
+
+接続側では `server` を `client` に変えて同じように実行します。
+
+```bash
+sudo python3 install.py client --config ./config.local.toml
+sudo reboot
+```
+
+コードは `/opt/remote-usb`、設定は `/etc/remote-usb/config.toml` に置かれます。
+`--config` は初回だけ必要です。再インストールしても既存の設定は上書きしません。設定を変えるときは `/etc/remote-usb/config.toml` を直接編集し、サービスを再起動します。
+インストーラーは、標準 USB/IP で中継する構成のサービス（`remote-usb-physical`、`remote-usb-export`、`remote-usb-import`）を無効にして削除します。
+
+### 更新
 
 ```bash
 cd ~/remote-usb
-sudo apt install usbip build-essential
-uv sync
-uv run sudo .venv/bin/python install.py server --config config.local.toml
+git pull
+sudo python3 install.py server     # 接続側は client
+sudo reboot
 ```
 
-クライアント：
+### サービス
+
+| ユニット | 動く側 | 働き |
+|---|---|---|
+| `remote-usb-stream-export` | 公開側 | 機器を確保し、TCP 3250 で接続側に提供する |
+| `remote-usb-virtual` | 公開側（`virtual_devices = true` のとき） | `usbip-vudc` の仮想機器を、同じ機械の `remote-usb-stream-export` に公開する（TCP 3242） |
+| `remote-usb-stream-import` | 接続側 | 公開側に接続し、機器を仮想 USB ポートにつなぐ |
+
+### 動作の確認
+
+接続側：
 
 ```bash
-cd ~/remote-usb
-sudo apt install usbip
-uv sync
-uv run sudo .venv/bin/python install.py client --config config.local.toml
+systemctl status remote-usb-stream-import --no-pager
+sudo journalctl -u remote-usb-stream-import -n 40 --no-pager
+lsusb
+arecord -l
 ```
 
-初回導入には `--config` が必要です。更新時は既存の `/etc/remote-usb/config.toml` を保持します。
-コードは `/opt/remote-usb`、ユニットは `/etc/systemd/system` に配置します。
-初回はインストール後に再起動してください。更新後は対象サービスを再起動します。
+公開側：
 
 ```bash
-# サーバー。仮想公開を利用する場合は remote-usb-virtual も再起動する。
-sudo systemctl restart remote-usb-physical remote-usb-export
-# クライアント。
-sudo systemctl restart remote-usb-import
+systemctl status remote-usb-stream-export --no-pager
+sudo journalctl -u remote-usb-stream-export -n 40 --no-pager
 ```
 
-設定を変更したら監視サービスを再起動してください。仮想公開の有効・無効を変えたら再インストールも必要です。
-不要になった旧ユニットは利用者が停止・無効化します。同じ接続先に対して別の接続ループや `usbipd` を起動しないでください。
+接続中は、接続側のログに 60 秒ごとに機器ごとの状況が出ます。音声の行の「破棄」が増えていれば、Wi-Fi の遅れが大きすぎて音を捨てています。
 
-## サービスと自動復旧
+### 接続が切れたとき
 
-| サービス | 用途 |
-|---|---|
-| `remote-usb-physical` | 物理 USB 公開、TCP 3240 |
-| `remote-usb-export` | 物理 USB の検出・公開 |
-| `remote-usb-virtual` | 任意の仮想 USB 公開、TCP 3242 |
-| `remote-usb-import` | 接続・切断・再接続の監視 |
+- 公開側から 5 秒以上何も届かなければ、接続側は機器を切り離し、`interval` 秒ごとに再接続を試みます。
+- 公開側は、接続側が切断すると機器を解放し、公開側のドライバに戻します。新しい接続が来たら古い接続は閉じます。
+- 機器を抜くと接続側からも外れ、挿し直すと再びつながります。
+- 再接続の後、アプリが機器を開き直せるかは確かめてください。
 
-USB 不在時は待機し、挿入後に製品 ID で再検出します。
-公開元への問い合わせが3回連続で失敗すると管理対象だけを切断し、通信回復後に再接続します。
+通信には認証も暗号化もありません。信頼できる LAN の中だけで使ってください。
 
-**クライアント再起動・突然の停止への対策はサーバー側の更新が必要です。**
-公開サーバー専用の `LD_PRELOAD` ライブラリで、受け付けた TCP 接続に生存確認を設定します。
-無通信15秒後から5秒間隔で確認し、応答しない接続には30秒のユーザータイムアウトを適用します。
-正常に応答するアイドル接続は維持します。OS 全体の TCP 設定は変更しません。
-復旧時間は最後の通信、未確認データの再送、ネットワーク、監視周期に左右されます。
-既存接続には遡及適用されないため、更新後の再接続が必要です。`usbipd` の再起動だけでは既存のカーネル接続は解放されません。
-古い接続がすでに残っている場合は、対象 USB を一度抜き差ししてください。
-接続は維持されていても機器がデータを生成しない障害は、この監視では検出できません。
-USB/IP は認証・暗号化を備えていないため、信頼する LAN または VPN 内で使用してください。
-
-## 確認
-
-```bash
-# クライアント
-sudo usbip port
-systemctl status remote-usb-import --no-pager
-sudo journalctl -u remote-usb-import -n 40 --no-pager
-# サーバー
-systemctl status remote-usb-physical remote-usb-export --no-pager
-sudo journalctl -u remote-usb-export -n 40 --no-pager
-```
-
-再起動、USB 抜き差し、ネットワーク断と復旧に加え、利用アプリが機器を開き直せることも確認してください。
-検証方法と制限は [docs/validation.md](docs/validation.md)、設計は [docs/basic-design.md](docs/basic-design.md) を参照してください。
-
-## 開発
+### 開発
 
 ```bash
 uv sync
@@ -115,4 +142,4 @@ uv run vulture *.py tests --min-confidence 60
 uv run deptry .
 ```
 
-TCP 無応答試験は実時間で最大50秒待機します。テストには C コンパイラが必要です。
+試験では、libusb・vhci_hcd・usbipd を代わりの部品で置き換えています。実機での認識や再起動後の動作は、別に実機で確かめます。
